@@ -1,0 +1,64 @@
+# Starts the Snapcast client as a rootless container inside the user's own service manager.
+# Intended for rootless podman (or rootless docker) and uses PipeWire's PulseAudio socket only:
+# no sound card is passed through, so there is no ALSA fallback.
+#
+# Install as the user that owns the audio session:
+#   install -Dm 644 deploy/systemd/user/snapclient.service ~/.config/systemd/user/snapclient.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now snapclient.service
+#   loginctl enable-linger $USER  # starts the unit at boot and keeps it running without a session
+#
+# The user has to be a member of the audio group, otherwise PipeWire only exposes a dummy sink as
+# long as no login session grants the /dev/snd ACLs. Group membership is picked up when the user
+# manager restarts, so apply it with:
+#   sudo usermod -aG audio $USER && sudo systemctl restart user@$(id -u).service
+#
+# Follow the logs with `journalctl --user -fu snapclient.service`.
+
+[Unit]
+Description=Snapcast client container (rootless, PulseAudio)
+Documentation=https://github.com/badaix/snapcast
+Documentation=https://github.com/mgoltzsche/snapcast
+# pipewire-pulse.socket is what provides %t/pulse/native and wireplumber.service is what creates
+# the real sinks instead of auto_null. Wants= brings them up on a headless boot and is ignored on
+# hosts that run plain PulseAudio, which offers the same socket through pulse.socket instead.
+Wants=pipewire-pulse.socket wireplumber.service
+After=pipewire-pulse.socket wireplumber.service pulse.socket
+
+[Service]
+Type=exec
+# $VAR expands to zero arguments when empty, ${VAR} always expands to exactly one argument.
+# %t is $XDG_RUNTIME_DIR, %U the user's UID and %h the user's home directory.
+Environment=CONTAINER_RUNTIME=podman
+Environment=SNAPCLIENT_IMAGE=ghcr.io/mgoltzsche/snapcast-client:latest
+Environment=SNAPCLIENT_CONTAINER_NAME=snapclient
+Environment=SNAPCLIENT_HOST=127.0.0.1
+Environment=SNAPCLIENT_PORT=1704
+Environment=SNAPCLIENT_EXTRA_ARGS=
+EnvironmentFile=-%h/.config/snapclient.env
+TimeoutStartSec=600
+TimeoutStopSec=30
+Restart=always
+# Also covers the time it takes PipeWire to come up after a headless boot.
+RestartSec=10
+ExecStartPre=-/usr/bin/env ${CONTAINER_RUNTIME} rm -f ${SNAPCLIENT_CONTAINER_NAME}
+# uid 0 inside a rootless container is the calling user on the host, which is what owns the
+# PulseAudio socket and cookie, so --user 0:0 is what makes them accessible.
+# SNAPCLIENT_PLAYER is set explicitly so that the entrypoint doesn't su-exec to the socket owner,
+# which would end up on a subuid that can no longer read the cookie.
+ExecStart=/usr/bin/env ${CONTAINER_RUNTIME} run --rm \
+	--name ${SNAPCLIENT_CONTAINER_NAME} \
+	--env SNAPCLIENT_HOST=${SNAPCLIENT_HOST} \
+	--env SNAPCLIENT_PORT=${SNAPCLIENT_PORT} \
+	--env SNAPCLIENT_PLAYER=pulse:server=unix:/host/run/user/%U/pulse/native \
+	--network host \
+	--user 0:0 \
+	--mount type=bind,source=%t,target=/host/run/user/%U \
+	--mount type=bind,source=%h/.config/pulse,target=/root/.config/pulse \
+	$SNAPCLIENT_EXTRA_ARGS \
+	${SNAPCLIENT_IMAGE}
+ExecStop=/usr/bin/env ${CONTAINER_RUNTIME} stop -t 10 ${SNAPCLIENT_CONTAINER_NAME}
+ExecStopPost=-/usr/bin/env ${CONTAINER_RUNTIME} rm -f ${SNAPCLIENT_CONTAINER_NAME}
+
+[Install]
+WantedBy=default.target

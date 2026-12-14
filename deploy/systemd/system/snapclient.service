@@ -1,0 +1,68 @@
+# Starts the Snapcast client as a container using the docker CLI.
+# The container is configured like the snapclient service in compose.yaml.
+# Works with docker and with rootful podman - set CONTAINER_RUNTIME in /etc/snapclient.env.
+# Outputs to the sound card via ALSA only. For PulseAudio/PipeWire output use the user unit in deploy/systemd/user instead.
+#
+# Install:
+#   sudo install -m 644 deploy/systemd/snapclient.env /etc/snapclient.env
+#   sudo install -m 644 deploy/systemd/system/snapclient.service /etc/systemd/system/snapclient.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now snapclient.service
+#
+# Follow the logs with `journalctl -fu snapclient.service`.
+
+[Unit]
+Description=Snapcast client container
+Documentation=https://github.com/badaix/snapcast
+Documentation=https://github.com/mgoltzsche/snapcast
+# docker.service does not exist on podman hosts: Wants= is ignored when the unit is missing,
+# unlike Requires= it also doesn't stop the client when the daemon is restarted.
+Wants=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+# Defaults. Override them in /etc/snapclient.env which is loaded afterwards.
+# $VAR expands to zero arguments when empty, ${VAR} always expands to exactly one argument.
+Environment=CONTAINER_RUNTIME=docker
+Environment=SNAPCLIENT_IMAGE=ghcr.io/mgoltzsche/snapcast-client:latest
+Environment=SNAPCLIENT_CONTAINER_NAME=snapclient
+Environment=SNAPCLIENT_HOST=127.0.0.1
+Environment=SNAPCLIENT_PORT=1704
+Environment=SNAPCLIENT_EXTRA_ARGS=
+EnvironmentFile=-/etc/snapclient.env
+# The image is pulled on the first start which may take longer than the default timeout.
+TimeoutStartSec=600
+TimeoutStopSec=30
+# Compose's restart: unless-stopped is handled by systemd. --rm avoids leaving stopped containers behind.
+Restart=always
+RestartSec=5
+# Remove a stale container of a previous, unclean shutdown, e.g. after a reboot.
+ExecStartPre=-/usr/bin/env ${CONTAINER_RUNTIME} rm -f ${SNAPCLIENT_CONTAINER_NAME}
+# The entrypoint waits for the snapserver to become available, so no ordering against a snapserver container is needed.
+# network_mode: host allows the client to reach the snapserver on localhost and to discover it via avahi.
+# /dev/snd outputs via ALSA, /host/etc passes through asound.conf.
+# --privileged lifts the default /proc confinement (docker masks /proc/asound, which keeps ALSA
+# from resolving hw: cards) and grants device access, like compose.yaml does. The narrower
+# per-path options differ between runtimes (docker: systempaths=unconfined, podman:
+# unmask=/proc/asound), so privileged is the portable choice.
+# --user 0:0 because the image's audio group has Alpine's gid 18, which doesn't match the host's
+# (e.g. 29 on Debian/Ubuntu), so a non-root container user couldn't open /dev/snd. Root also lets
+# the entrypoint copy a host-provided /host/etc/asound.conf over the image default.
+ExecStart=/usr/bin/env ${CONTAINER_RUNTIME} run --rm \
+	--name ${SNAPCLIENT_CONTAINER_NAME} \
+	--env SNAPCLIENT_HOST=${SNAPCLIENT_HOST} \
+	--env SNAPCLIENT_PORT=${SNAPCLIENT_PORT} \
+	--network host \
+	--privileged \
+	--user 0:0 \
+	--device /dev/snd:/dev/snd \
+	--mount type=bind,source=/etc,target=/host/etc,readonly \
+	$SNAPCLIENT_EXTRA_ARGS \
+	${SNAPCLIENT_IMAGE}
+ExecStop=/usr/bin/env ${CONTAINER_RUNTIME} stop -t 10 ${SNAPCLIENT_CONTAINER_NAME}
+ExecStopPost=-/usr/bin/env ${CONTAINER_RUNTIME} rm -f ${SNAPCLIENT_CONTAINER_NAME}
+
+[Install]
+WantedBy=multi-user.target
