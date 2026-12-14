@@ -32,8 +32,6 @@ Type=exec
 Environment=CONTAINER_RUNTIME=podman
 Environment=SNAPCLIENT_IMAGE=ghcr.io/mgoltzsche/snapcast-client:latest
 Environment=SNAPCLIENT_CONTAINER_NAME=snapclient
-Environment=SNAPCLIENT_HOST=127.0.0.1
-Environment=SNAPCLIENT_PORT=1704
 Environment=SNAPCLIENT_EXTRA_ARGS=
 EnvironmentFile=-%h/.config/snapclient.env
 TimeoutStartSec=600
