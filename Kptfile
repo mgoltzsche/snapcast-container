@@ -17,7 +17,7 @@ upstreamLock:
     repo: https://github.com/mgoltzsche/kubemate-app-blueprints
     directory: /packages/webapp
     ref: main
-    commit: b430c96e9c6d67f1147b784913a9e48d200c3a4f
+    commit: ac44524cd1414ec97b96de2865eb787193208f8b
 info:
   description: web application
 pipeline:
